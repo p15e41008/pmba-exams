@@ -416,8 +416,8 @@
             </div>
 
             <div id="multipleChoiceButtons" class="hidden">
-              <p class="text-xs text-slate-500 mb-2">請選擇答案（電腦快捷鍵：A/Z、B/X、C、D/V）</p>
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+              <p id="mcShortcutHint" class="text-xs text-slate-500 mb-2">請選擇答案（電腦快捷鍵：A–F 選取，Enter 送出／下一題）</p>
+              <div id="mcOptionsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
                 <button id="btnAnswerA" onclick="selectAnswer('A')" aria-label="選擇 A">
                   <span>A</span><div class="font-bold text-slate-700 text-sm sm:text-base">選項 A</div>
                 </button>
@@ -429,6 +429,18 @@
                 </button>
                 <button id="btnAnswerD" onclick="selectAnswer('D')" aria-label="選擇 D">
                   <span>D</span><div class="font-bold text-slate-700 text-sm sm:text-base">選項 D</div>
+                </button>
+                <button id="btnAnswerE" class="hidden" onclick="selectAnswer('E')" aria-label="選擇 E">
+                  <span>E</span><div class="font-bold text-slate-700 text-sm sm:text-base">選項 E</div>
+                </button>
+                <button id="btnAnswerF" class="hidden" onclick="selectAnswer('F')" aria-label="選擇 F">
+                  <span>F</span><div class="font-bold text-slate-700 text-sm sm:text-base">選項 F</div>
+                </button>
+              </div>
+              <div id="multiSubmitRow" class="hidden mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <span id="multiSelectStatus" class="text-xs text-slate-500">本題為複選題，請勾選所有正確選項後送出</span>
+                <button id="btnSubmitMulti" onclick="submitMultiAnswer()" class="bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-sm px-5 py-2.5 rounded-xl shadow transition flex items-center justify-center gap-2 shrink-0">
+                  <i class="fa-solid fa-paper-plane"></i> 送出答案 <kbd class="hidden sm:inline-block text-[10px] bg-indigo-500/80 text-white px-1.5 py-0.5 rounded font-mono">Enter</kbd>
                 </button>
               </div>
             </div>
@@ -657,6 +669,7 @@
       { subject: '財務管理', file: '財務管理考古題.xlsx' },
       { subject: '行銷-期中', file: '行銷管理_期中猜題.xlsx' },
       { subject: '行銷-期末', file: '行銷管理_期末猜題_L4_L6(含教複習影片).xlsx' },
+      { subject: '策略-B班', file: '策略管理_B班.xlsx' },
     ];
     // 目前選定的科目；空字串代表還沒決定（載入題庫後會自動選第一科）。
     const SUBJECT_KEY = 'pmba_last_subject_v1';
@@ -693,7 +706,8 @@
     let currentPracticePointer = 0;
     let reviewSet = new Set();
     let completedSet = new Set();   // 已作答過（任何時候）的題目，跨 session 持久化
-    let sessionAnswers = {};        // 本輪作答紀錄：{ practiceList索引: 'O' | 'X' | 'A' | 'B' | 'C' | 'D' }
+    let sessionAnswers = {};        // 本輪作答紀錄：{ practiceList索引: 'O' | 'X' | 'A'..'F' | 'ABDF' }
+    let sessionDrafts = {};         // 複選題暫存勾選狀態：{ practiceList索引: 'AC' }
 
     // UX 抽題與測驗設定狀態
     let currentOrderMode = 'random';       // 'random' | 'sequential'
@@ -1383,6 +1397,7 @@
 
       currentPracticePointer = 0;
       sessionAnswers = {};
+      sessionDrafts = {};
       sessionMistakes = [];
       practiceStartTime = Date.now();
 
@@ -1404,6 +1419,7 @@
       if (lastPracticeConfig) lastPracticeConfig.orderMode = currentOrderMode;
       currentPracticePointer = 0;
       sessionAnswers = {};
+      sessionDrafts = {};
       sessionMistakes = [];
       updatePracticeModeBadge();
       loadQuestionCard();
@@ -1429,6 +1445,7 @@
       lastPracticeConfig = { orderMode: currentOrderMode, limitCount: 'all', selectedIndicesSnapshot: [originalIdx] };
       currentPracticePointer = 0;
       sessionAnswers = {};
+      sessionDrafts = {};
       sessionMistakes = [];
       practiceStartTime = Date.now();
       showPracticeView();
@@ -1439,6 +1456,7 @@
       if (Object.keys(sessionAnswers).length === 0) return;
       if (confirm('確定要清空本輪的作答結果，重新計分嗎？（不影響「已作答」紀錄）')) {
         sessionAnswers = {};
+        sessionDrafts = {};
         sessionMistakes = [];
         loadQuestionCard();
       }
@@ -1514,38 +1532,122 @@
       }
     }
 
-    // 支援 O/X、(A)～(D)、全形括號與答案後的補充說明。
-    // 字母後需有分隔符，避免把一般文字誤判為標準答案。
-    const ANSWER_PREFIX = /^(?:\(\s*([OXA-D])\s*\)|([OXA-D])(?=$|[\s,.:、(]))\s*[,.:、]?\s*/i;
+    // 支援 O/X、(A)～(F)、多選組合（如 ABDF、A,C,E、(A)(C)(E)）與答案後的補充說明。
+    const OX_ANSWER_PREFIX = /^(?:\(\s*([OX])\s*\)|([OX])(?=$|[\s,.:、(（]))\s*[,.:、]?\s*/i;
+    const AF_MULTI_PAREN_PREFIX = /^((?:\(\s*[A-F]\s*\)\s*)+)(?=$|[\s,.:、(（])[,.:、]?\s*/i;
+    const AF_PAREN_GROUP_PREFIX = /^\(\s*([A-F](?:[\s,、]*[A-F])*)\s*\)\s*[,.:、]?\s*/i;
+    const AF_BARE_PREFIX = /^([A-F]{1,6}(?:[\s,、]+[A-F])*|[a-f])(?=$|[\s,.:、(（])[,.:、]?\s*/;
+    const ALL_CHOICE_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+    function normalizeChoiceLetters(raw) {
+      const letters = String(raw || '').toUpperCase().match(/[A-F]/g);
+      if (!letters || letters.length === 0) return null;
+      return [...new Set(letters)].sort().join('');
+    }
+
+    function parseCorrectAnswer(answerStr) {
+      const t = String(answerStr || '').normalize('NFKC').trim();
+      if (!t) return { answer: null, extra: '' };
+
+      const oxMatch = t.match(OX_ANSWER_PREFIX);
+      if (oxMatch) {
+        return {
+          answer: (oxMatch[1] || oxMatch[2]).toUpperCase(),
+          extra: t.slice(oxMatch[0].length).trim()
+        };
+      }
+
+      for (const re of [AF_MULTI_PAREN_PREFIX, AF_PAREN_GROUP_PREFIX, AF_BARE_PREFIX]) {
+        const m = t.match(re);
+        if (m) {
+          const normalized = normalizeChoiceLetters(m[1]);
+          if (normalized) {
+            return { answer: normalized, extra: t.slice(m[0].length).trim() };
+          }
+        }
+      }
+      return { answer: null, extra: '' };
+    }
 
     function getCorrectLetter(answerStr) {
-      const t = String(answerStr || '').normalize('NFKC').trim();
-      const match = t.match(ANSWER_PREFIX);
-      return match ? (match[1] || match[2]).toUpperCase() : null;
+      return parseCorrectAnswer(answerStr).answer;
     }
 
-    function getAnswerChoices(answerStr) {
+    function getAnswerChoices(answerStr, questionText = '') {
       const letter = getCorrectLetter(answerStr);
       if (!letter) return [];
-      return ['O', 'X'].includes(letter) ? ['O', 'X'] : ['A', 'B', 'C', 'D'];
+      if (['O', 'X'].includes(letter)) return ['O', 'X'];
+      let maxIdx = 3; // 預設至少顯示 A-D
+      for (const ch of letter) {
+        const idx = ALL_CHOICE_LETTERS.indexOf(ch);
+        if (idx > maxIdx) maxIdx = idx;
+      }
+      const normalizedQ = String(questionText || '').normalize('NFKC');
+      const optMatches = [...normalizedQ.matchAll(/(?:^|\n)\s*\(([A-F])\)|(?:^|\s)\(([A-F])\)/g)];
+      for (const m of optMatches) {
+        const ch = (m[1] || m[2]).toUpperCase();
+        const idx = ALL_CHOICE_LETTERS.indexOf(ch);
+        if (idx > maxIdx) maxIdx = idx;
+      }
+      return ALL_CHOICE_LETTERS.slice(0, maxIdx + 1);
     }
 
-    // 點擊與鍵盤共用此入口，拒絕不屬於目前題型的作答。
-    function selectAnswer(choice) {
-      const q = practiceList[currentPracticePointer];
-      if (!q || !getAnswerChoices(q.answer).includes(choice)) return;
-      const key = normalizeKey(q.question);
+    function isMultiSelectQuestion(q) {
+      const correct = getCorrectLetter(q && q.answer);
+      return Boolean(correct && !['O', 'X'].includes(correct) && correct.length >= 2);
+    }
 
-      sessionAnswers[currentPracticePointer] = choice;
+    function isValidSessionAnswer(q, val) {
+      if (!q || !val) return false;
+      const choices = getAnswerChoices(q.answer, q.question);
+      if (choices.length === 0) return false;
+      if (['O', 'X'].includes(choices[0])) return choices.includes(val);
+      const letters = [...new Set(String(val).toUpperCase().match(/[A-F]/g) || [])];
+      return letters.length > 0 && letters.every(ch => choices.includes(ch));
+    }
+
+    function recordAnswerOutcome(q, pointer, submittedVal) {
+      const key = normalizeKey(q.question);
+      sessionAnswers[pointer] = submittedVal;
       completedSet.add(key);
       saveCompleted();
-      if (choice !== getCorrectLetter(q.answer)) {
+      if (submittedVal !== getCorrectLetter(q.answer)) {
         reviewSet.add(key);
         saveReviews();
         applyFilters(true);
         updateCardReviewButton();
       }
+    }
 
+    // 點擊與鍵盤共用此入口：單選立即批改；複選則切換暫存選項，需按送出。
+    function selectAnswer(choice) {
+      const q = practiceList[currentPracticePointer];
+      if (!q || !getAnswerChoices(q.answer, q.question).includes(choice)) return;
+
+      if (isMultiSelectQuestion(q)) {
+        const currentStr = sessionDrafts[currentPracticePointer] || sessionAnswers[currentPracticePointer] || '';
+        const draftSet = new Set(currentStr.split('').filter(Boolean));
+        if (draftSet.has(choice)) draftSet.delete(choice);
+        else draftSet.add(choice);
+        sessionDrafts[currentPracticePointer] = [...draftSet].sort().join('');
+        delete sessionAnswers[currentPracticePointer];
+        renderAnswerState();
+        updateSessionStats();
+        return;
+      }
+
+      recordAnswerOutcome(q, currentPracticePointer, choice);
+      renderAnswerState();
+      updateSessionStats();
+    }
+
+    function submitMultiAnswer() {
+      const q = practiceList[currentPracticePointer];
+      if (!q || !isMultiSelectQuestion(q)) return;
+      const draft = sessionDrafts[currentPracticePointer] || '';
+      if (!draft) return;
+      delete sessionDrafts[currentPracticePointer];
+      recordAnswerOutcome(q, currentPracticePointer, draft);
       renderAnswerState();
       updateSessionStats();
     }
@@ -1554,9 +1656,10 @@
     function renderAnswerState() {
       const q = practiceList[currentPracticePointer];
       if (!q) return;
-      const correctLetter = getCorrectLetter(q.answer);
-      const choices = getAnswerChoices(q.answer);
-      const isMultipleChoice = choices.length === 4;
+      const { answer: correctLetter, extra } = parseCorrectAnswer(q.answer);
+      const choices = getAnswerChoices(q.answer, q.question);
+      const isMultipleChoice = choices.length > 0 && !['O', 'X'].includes(choices[0]);
+      const isMultiSelect = isMultipleChoice && correctLetter.length >= 2;
       const judgeBlock = document.getElementById('judgeButtonsBlock');
       const fallbackBlock = document.getElementById('fallbackAnswerBlock');
       const inlineFeedbackBlock = document.getElementById('inlineFeedbackBlock');
@@ -1573,31 +1676,82 @@
       document.getElementById('trueFalseButtons').classList.toggle('hidden', isMultipleChoice);
       document.getElementById('multipleChoiceButtons').classList.toggle('hidden', !isMultipleChoice);
 
-      const picked = sessionAnswers[currentPracticePointer];
+      if (isMultipleChoice) {
+        const grid = document.getElementById('mcOptionsGrid');
+        if (grid) {
+          grid.className = choices.length > 4
+            ? 'grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4'
+            : 'grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4';
+        }
+        ALL_CHOICE_LETTERS.forEach(letter => {
+          const btn = document.getElementById(`btnAnswer${letter}`);
+          if (btn) btn.classList.toggle('hidden', !choices.includes(letter));
+        });
+        const hintEl = document.getElementById('mcShortcutHint');
+        if (hintEl) {
+          hintEl.innerText = isMultiSelect
+            ? `複選題（快捷鍵：${choices[0]}–${choices[choices.length - 1]} 勾選，Enter 送出／下一題）`
+            : `請選擇答案（快捷鍵：${choices[0]}–${choices[choices.length - 1]} 作答，Enter 下一題）`;
+        }
+      }
+
+      const picked = sessionAnswers[currentPracticePointer] || '';
+      const draft = isMultiSelect ? (sessionDrafts[currentPracticePointer] || '') : '';
+      const activeSet = new Set((picked || draft).split('').filter(Boolean));
       const answerButtons = choices.map(letter => [document.getElementById(`btnAnswer${letter}`), letter]);
+
+      const multiSubmitRow = document.getElementById('multiSubmitRow');
+      const btnSubmitMulti = document.getElementById('btnSubmitMulti');
+      const multiSelectStatus = document.getElementById('multiSelectStatus');
+      if (multiSubmitRow) {
+        const showSubmitRow = isMultiSelect && !picked;
+        multiSubmitRow.classList.toggle('hidden', !showSubmitRow);
+        if (showSubmitRow && btnSubmitMulti && multiSelectStatus) {
+          btnSubmitMulti.disabled = draft.length === 0;
+          multiSelectStatus.innerText = draft.length > 0
+            ? `已選擇 ${draft.split('').join('、')}（共 ${draft.length} 項），按送出或 Enter 確認`
+            : '本題為複選題，請勾選所有正確選項後送出';
+        }
+      }
 
       // 重置按鈕樣式
       answerButtons.forEach(([btn, letter]) => {
+        if (!btn) return;
         btn.className = 'py-3 px-3 sm:py-3.5 sm:px-4 bg-white border-2 border-slate-200 hover:border-slate-300 rounded-xl shadow-sm transition flex items-center gap-2.5 sm:gap-3 text-left';
-        btn.setAttribute('aria-pressed', String(letter === picked));
+        btn.setAttribute('aria-pressed', String(activeSet.has(letter)));
         const circle = btn.querySelector('span');
         circle.className = 'w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-slate-100 text-slate-500 font-bold text-base sm:text-lg';
       });
 
       if (!picked) {
+        if (isMultiSelect && draft) {
+          answerButtons.forEach(([btn, letter]) => {
+            if (!btn || !activeSet.has(letter)) return;
+            const circle = btn.querySelector('span');
+            btn.classList.add('border-indigo-500', 'ring-2', 'ring-indigo-200', 'bg-indigo-50/40');
+            circle.className = 'w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-indigo-600 text-white font-bold text-base sm:text-lg';
+          });
+        }
         if (inlineFeedbackBlock) inlineFeedbackBlock.classList.add('hidden');
         return;
       }
 
       const isCorrect = picked === correctLetter;
+      const correctSet = new Set(correctLetter.split(''));
 
       answerButtons.forEach(([btn, letter]) => {
+        if (!btn) return;
         const circle = btn.querySelector('span');
-        if (letter === correctLetter) {
+        const inCorrect = correctSet.has(letter);
+        const inPicked = activeSet.has(letter);
+        if (inCorrect && (!isMultiSelect || inPicked)) {
           btn.classList.add('border-emerald-500', 'ring-2', 'ring-emerald-200');
           circle.className = 'w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-emerald-500 text-white font-bold text-base sm:text-lg';
+        } else if (inCorrect && isMultiSelect && !inPicked) {
+          btn.classList.add('border-emerald-400', 'border-dashed', 'bg-emerald-50/50');
+          circle.className = 'w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-emerald-100 text-emerald-700 font-bold text-base sm:text-lg';
         }
-        if (letter === picked && !isCorrect) {
+        if (inPicked && !inCorrect) {
           btn.classList.add('border-rose-500', 'ring-2', 'ring-rose-200');
           circle.className = 'w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-rose-500 text-white font-bold text-base sm:text-lg';
         }
@@ -1616,9 +1770,6 @@
       } else {
         sessionMistakes = sessionMistakes.filter(m => m.pointer !== currentPracticePointer);
       }
-
-      // 補充說明（答案欄位逗號後的文字，例如 "X, 應選擇 Project B"）
-      const extra = String(q.answer || '').normalize('NFKC').trim().replace(ANSWER_PREFIX, '').trim();
 
       if (inlineFeedbackBlock) {
         inlineFeedbackBlock.classList.remove('hidden');
@@ -1649,7 +1800,7 @@
     function getSessionStats() {
       const total = practiceList.length;
       const answeredEntries = Object.entries(sessionAnswers).filter(([idx, choice]) =>
-        practiceList[idx] && getAnswerChoices(practiceList[idx].answer).includes(choice));
+        isValidSessionAnswer(practiceList[idx], choice));
       const answeredCount = answeredEntries.length;
       let correctCount = 0;
       answeredEntries.forEach(([idx, choice]) => {
@@ -1819,6 +1970,7 @@
       practiceList = sessionMistakes.map(m => m.question);
       currentPracticePointer = 0;
       sessionAnswers = {};
+      sessionDrafts = {};
       sessionMistakes = [];
       closeSessionSummaryModal();
       showPracticeView();
@@ -1880,11 +2032,12 @@
       const key = e.key;
       const code = e.code;
       const q = practiceList[currentPracticePointer];
-      const choices = q ? getAnswerChoices(q.answer) : [];
+      const choices = q ? getAnswerChoices(q.answer, q.question) : [];
+      const isChoiceMode = choices.length > 0 && !['O', 'X'].includes(choices[0]);
 
-      // 兩組選擇題快捷鍵共用作答入口；3/4 仍保留解析與複習功能。
-      const choice = ({ A: 'A', Z: 'A', B: 'B', X: 'B', C: 'C', D: 'D', V: 'D' })[key.toUpperCase()];
-      if (choices.length === 4 && choices.includes(choice)) {
+      // 選擇題快捷鍵（A–F 為主，保留 Z/X/V 相容別名）；3/4 仍保留解析與複習功能。
+      const choice = ({ A: 'A', Z: 'A', B: 'B', X: 'B', C: 'C', D: 'D', V: 'D', E: 'E', F: 'F' })[key.toUpperCase()];
+      if (isChoiceMode && choices.includes(choice)) {
         e.preventDefault();
         if (!e.repeat) selectAnswer(choice);
       }
@@ -1908,10 +2061,14 @@
         e.preventDefault();
         toggleCurrentCardReview();
       }
-      // 0 / Numpad0 / NumpadEnter / Enter / Space: 下一題
+      // 0 / Numpad0 / NumpadEnter / Enter / Space: 複選未送出時先送出，否則下一題
       else if (key === '0' || code === 'Numpad0' || code === 'NumpadEnter' || key === 'Enter' || key === ' ') {
         e.preventDefault();
-        nextQuestion();
+        if (q && isMultiSelectQuestion(q) && !sessionAnswers[currentPracticePointer] && (sessionDrafts[currentPracticePointer] || '').length > 0) {
+          submitMultiAnswer();
+        } else {
+          nextQuestion();
+        }
       }
       // Backspace 或 ArrowLeft: 上一題
       else if (key === 'Backspace' || code === 'ArrowLeft') {

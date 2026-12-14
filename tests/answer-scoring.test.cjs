@@ -58,12 +58,13 @@ test('parses existing O/X and multiple-choice answers with common formatting', (
   const { app } = createApp();
   for (const [answer, expected] of [
     ['O', 'O'], ['X, 應選擇 Project B', 'X'], ['x，錯誤原因', 'X'],
-    ['(A)', 'A'], ['(B)', 'B'], ['(C)', 'C'], ['(D)', 'D'],
-    [' （ｃ） ', 'C'], ['a', 'A'], ['B. 補充說明', 'B'], ['( D )，補充說明', 'D']
+    ['(A)', 'A'], ['(B)', 'B'], ['(C)', 'C'], ['(D)', 'D'], ['(E)', 'E'], ['(F)', 'F'],
+    [' （ｃ） ', 'C'], ['a', 'A'], ['B. 補充說明', 'B'], ['( D )，補充說明', 'D'],
+    ['ABDF', 'ABDF'], ['A, C, E. 補充', 'ACE'], ['(A)(C)(E)', 'ACE'], ['(B, D, F)', 'BDF']
   ]) {
     assert.equal(app.getCorrectLetter(answer), expected, answer);
   }
-  for (const answer of [null, '', '無標準答案', 'Answer unknown', 'Discuss', 'Other', '(E)']) {
+  for (const answer of [null, '', '無標準答案', 'Answer unknown', 'Discuss', 'Other', 'Bad', 'Face', '(G)']) {
     assert.equal(app.getCorrectLetter(answer), null, String(answer));
   }
 });
@@ -471,4 +472,59 @@ test('choice aliases cannot answer true/false or unknown questions; other shortc
     prevQuestion = () => actions.push('previous');`, app);
   for (const key of ['3', '4', '0', 'Enter', ' ', 'Backspace']) assert.equal(press(key), 1);
   assert.deepEqual(Array.from(vm.runInContext('actions', app)), ['explanation', 'review', 'next', 'next', 'next', 'previous']);
+});
+
+test('supports dynamic A-F options and multi-select toggle + Enter submit scoring', () => {
+  const { app, elements, press } = createApp(true);
+  const q5 = '五選題\n(A) 1\n(B) 2\n(C) 3\n(D) 4\n(E) 5';
+  const q6 = '六選題\n(A) 1\n(B) 2\n(C) 3\n(D) 4\n(E) 5\n(F) 6';
+  assert.deepEqual(Array.from(app.getAnswerChoices('A', '四選題\n(A)1\n(D)4')), ['A', 'B', 'C', 'D']);
+  assert.deepEqual(Array.from(app.getAnswerChoices('AE', q5)), ['A', 'B', 'C', 'D', 'E']);
+  assert.deepEqual(Array.from(app.getAnswerChoices('ABDF', q6)), ['A', 'B', 'C', 'D', 'E', 'F']);
+
+  vm.runInContext(`
+    allQuestions = [
+      { question: ${JSON.stringify(q5)}, answer: 'AE', count: 1 },
+      { question: ${JSON.stringify(q6)}, answer: 'ABDF', count: 1 }
+    ];
+    practiceList = allQuestions;
+    let nextCalls = 0;
+    nextQuestion = () => { nextCalls++; };
+    showPracticeView = () => {};
+  `, app);
+  app.renderAnswerState();
+  assert.equal(elements.get('btnAnswerE').classList.contains('hidden'), false);
+  assert.equal(elements.get('btnAnswerF').classList.contains('hidden'), true);
+  assert.equal(elements.get('multiSubmitRow').classList.contains('hidden'), false);
+  assert.equal(elements.get('btnSubmitMulti').disabled, true);
+
+  // Toggle A and E via keyboard, Enter submits instead of advancing
+  assert.equal(press('a'), 1);
+  assert.equal(press('e'), 1);
+  assert.equal(vm.runInContext('sessionDrafts[0]', app), 'AE');
+  assert.equal(vm.runInContext('sessionAnswers[0]', app), undefined);
+  assert.equal(elements.get('btnSubmitMulti').disabled, false);
+
+  assert.equal(press('Enter'), 1);
+  assert.equal(vm.runInContext('sessionAnswers[0]', app), 'AE');
+  assert.equal(vm.runInContext('nextCalls', app), 0);
+  assert.equal(elements.get('feedbackTitle').innerText, '答對了！');
+
+  // Second Enter after submission advances to next question
+  assert.equal(press('Enter'), 1);
+  assert.equal(vm.runInContext('nextCalls', app), 1);
+
+  // Test wrong multi-select on q6 (missing F, extra C)
+  vm.runInContext('currentPracticePointer = 1;', app);
+  app.renderAnswerState();
+  assert.equal(elements.get('btnAnswerF').classList.contains('hidden'), false);
+  app.selectAnswer('A');
+  app.selectAnswer('B');
+  app.selectAnswer('C');
+  app.selectAnswer('D');
+  app.submitMultiAnswer();
+  assert.equal(vm.runInContext('sessionAnswers[1]', app), 'ABCD');
+  assert.match(elements.get('feedbackTitle').innerText, /答錯了，正確答案是 ABDF/);
+  assert.equal(app.getSessionStats().correctCount, 1);
+  assert.equal(app.getSessionStats().answeredCount, 2);
 });
